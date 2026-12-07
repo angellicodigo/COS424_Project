@@ -14,9 +14,10 @@ year `t`, the PI's history H(a, t) is every paper in which `a` appears (in any
 author position) from years strictly before `t`. Papers from the same year are
 never part of the history.
 
-Measures computed for each PI paper:
-    pivot        1 - cos(paper, mean of all prior papers)          (Hill et al., 2025)
-    pivot_recent 1 - cos(paper, exponentially weighted prior mean), half-life of 2 years
+Measures computed for each PI paper (inspired by Hill et al., 2025):
+    pivot        1 - cos(paper, mean of the k = 5 prior papers most similar to it)
+    pivot_recent same 5 papers, each weighted by its age (half-life of 2 years); a check
+    pivot_all    1 - cos(paper, mean of all prior papers); the earlier definition, a check
     vendi        Vendi score of m prior papers: how many distinct directions they span
                  (1 = all identical, m = all orthogonal), averaged over random subsets
                  of size m so that every PI is measured on the same number of papers.
@@ -165,6 +166,19 @@ def cosine_distance_to_mean(paper: np.ndarray, prior: np.ndarray, weights: np.nd
     return 1.0 - paper @ centroid
 
 
+def cosine_distance_to_closest(paper: np.ndarray, prior: np.ndarray, k: int = 5,
+                               weights: np.ndarray | None = None) -> float:
+    """
+    1 - cosine similarity between a paper and the (weighted) mean of its k most similar prior papers.
+
+    Why the k closest instead of all prior papers: a PI who works on two distant topics has a
+    mean that sits between them, so a paper squarely in one of their topics would still look like
+    a pivot. With k or fewer prior papers, all of them are used.
+    """
+    closest = np.argsort(prior @ paper)[::-1][:k]
+    return cosine_distance_to_mean(paper, prior[closest], None if weights is None else weights[closest])
+
+
 def vendi_score(vectors: np.ndarray) -> float:
     """
     Vendi score (Friedman & Dieng, 2023) with cosine similarity.
@@ -200,6 +214,7 @@ def compute_pi_measures(
     vendi_m: int = 5,
     vendi_subsets: int = 20,
     recency_half_life: float = 2.0,
+    k_closest: int = 5,
     seed: int = 42,
 ) -> pd.DataFrame:
     """
@@ -207,7 +222,7 @@ def compute_pi_measures(
 
     Output: one row per PI paper with
         paper_idx, pi_id, year, n_prior, career_years (years since the PI's first paper here),
-        pivot, pivot_recent, vendi.
+        pivot, pivot_recent, pivot_all, vendi.
     Measures are NaN when the PI has no prior papers (and vendi when fewer than vendi_m).
     """
     rng = np.random.default_rng(seed)
@@ -236,13 +251,16 @@ def compute_pi_measures(
                 "career_years": year - first_year,
                 "pivot": np.nan,
                 "pivot_recent": np.nan,
+                "pivot_all": np.nan,
                 "vendi": np.nan,
             }
 
             if len(prior) > 0:
                 prior_age = year - years[is_prior]
-                record["pivot"] = cosine_distance_to_mean(paper, prior)
-                record["pivot_recent"] = cosine_distance_to_mean(paper, prior, weights=np.exp(-decay * prior_age))
+                recency_weights = np.exp(-decay * prior_age)
+                record["pivot"] = cosine_distance_to_closest(paper, prior, k_closest)
+                record["pivot_recent"] = cosine_distance_to_closest(paper, prior, k_closest, weights=recency_weights)
+                record["pivot_all"] = cosine_distance_to_mean(paper, prior)
                 record["vendi"] = rarefied_vendi(prior, vendi_m, vendi_subsets, rng)
 
             records.append(record)
